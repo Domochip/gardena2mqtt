@@ -8,6 +8,9 @@ import json
 from gardena_client import GardenaClient
 import paho.mqtt.client as mqtt
 
+# Home Assistant publishes "online" on this topic when it starts
+HOMEASSISTANT_STATUS_TOPIC = "homeassistant/status"
+
 # publish a device and all its entities in a single message
 # topicbase replaces ~ in topics, it has to be defined in each component as Home Assistant refuses it at device level
 # options are shared by all the components
@@ -179,6 +182,7 @@ def on_mqtt_connect(client, userdata, flags, reason_code, properties):
     logging.info("Connected to MQTT host")
     if homeassistant:
         publish_hass_discovery_gardena2mqtt()
+        mqttclient.subscribe(HOMEASSISTANT_STATUS_TOPIC)
     subscribedtopics.clear()
     subscribe_everything()
     if not smartsystemclientconnected:
@@ -196,6 +200,14 @@ def on_mqtt_disconnect(client, userdata, disconnect_flags, reason_code, properti
     
 # callback when a message has been received on a topic that the client subscribes to.
 def on_mqtt_message(client, userdata, msg):
+
+    # Home Assistant forgets discovered entities when it restarts
+    if msg.topic == HOMEASSISTANT_STATUS_TOPIC:
+        if msg.payload == b'online':
+            logging.info('Home Assistant started, publish discovery')
+            publish_hass_discovery_gardena2mqtt()
+            publish_everything()
+        return
 
     splittedTopic = msg.topic.split('/')
     splittedTopic[len(splittedTopic)-1] = 'result'
