@@ -43,11 +43,11 @@ def publish_hass_discovery_mower(device):
             "model": "GARDENA smart Mower",
             "identifiers": [device.serial, device.id]
         },
-        "dock_command_topic": f"~/command",
+        "dock_command_topic": "~/control",
         "dock_command_template": '{"command":"park_until_next_task"}',
-        "pause_command_topic": f"~/command",
+        "pause_command_topic": "~/control",
         "pause_command_template": '{"command":"park_until_further_notice"}',
-        "start_mowing_command_topic": f"~/command",
+        "start_mowing_command_topic": "~/control",
         "start_mowing_command_template": '{"command":"start_dont_override"}'
     }))
     # Connectivity
@@ -262,11 +262,11 @@ if __name__ == "__main__":
     gardenaclientsecret = os.getenv("GARDENA_CLIENT_SECRET")
     mqttprefix = os.getenv("MQTT_PREFIX", "gardena2mqtt")
     mqtthost = os.getenv("MQTT_HOST", "localhost")
-    mqttport = os.getenv("MQTT_PORT", 1883)
+    mqttport = int(os.getenv("MQTT_PORT", 1883))
     mqttclientid = os.getenv("MQTT_CLIENTID", "gardena2mqtt")
     mqttuser = os.getenv("MQTT_USER")
     mqttpassword = os.getenv("MQTT_PASSWORD")
-    homeassistant = os.getenv("HOMEASSISTANT", 1)
+    homeassistant = os.getenv("HOMEASSISTANT", "1").strip().lower() not in ("", "0", "false", "no", "off")
     homeassistantdiscoverytopic = os.getenv("HOMEASSISTANT_DISCOVERY_TOPIC", "homeassistant")
 
 
