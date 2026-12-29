@@ -148,7 +148,8 @@ def publish_hass_discovery(device):
 def publish_device(device):
     infos = {"datetime":time.strftime("%Y-%m-%d %H:%M:%S")}
     infos.update(device.infos())
-    mqttclient.publish(f"{mqttprefix}/{device.name}", json.dumps(infos))
+    # retained so that Home Assistant gets the state of the entities it just discovered
+    mqttclient.publish(f"{mqttprefix}/{device.name}", json.dumps(infos), 0, True)
 
 def publish_everything():
     for device in gardenaclient.devices.values():

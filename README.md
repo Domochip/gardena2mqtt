@@ -96,6 +96,8 @@ Devices informations are published when:
  - reconnects to Gardena or to the MQTT broker
  - whenever an update is sent by Gardena
 
+These messages are retained by the MQTT broker.
+
 ## Device control
 
 You can control your Gardena devices by sending command (JSON format) to the control topic of each device: 
