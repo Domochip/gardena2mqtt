@@ -1,4 +1,4 @@
-# Set update schedule for GitHub Actions
+# Set update schedule for dependencies
 
 version: 2
 updates:
@@ -8,6 +8,14 @@ updates:
       # Check for updates to GitHub Actions every weekday
       interval: weekly
   - package-ecosystem: "devcontainers"
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: weekly
+  - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: weekly
