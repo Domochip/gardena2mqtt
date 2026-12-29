@@ -46,6 +46,23 @@ def publish_hass_discovery_gardena2mqtt():
         }
     )
 
+# Gardena mower state and activity -> Home Assistant activity ("none" is displayed as unknown)
+MOWER_ACTIVITY_TEMPLATE = (
+    "{% set activity = value_json.activity %}"
+    "{% if value_json.state == 'ERROR' %}error"
+    "{% elif activity in ['OK_CUTTING','OK_CUTTING_TIMER_OVERRIDDEN','OK_LEAVING','INITIATE_NEXT_ACTION','SEARCHING_FOR_SATELLITES'] %}mowing"
+    "{% elif activity == 'OK_SEARCHING' %}returning"
+    "{% elif activity == 'OK_CHARGING' or activity.startswith('PARKED_') %}docked"
+    "{% elif activity in ['PAUSED','PAUSED_IN_CS','STOPPED_IN_GARDEN'] %}paused"
+    "{% else %}none{% endif %}"
+)
+
+# last_error_code is only relevant when state is WARNING or ERROR
+MOWER_ERROR_TEMPLATE = (
+    "{% if value_json.state not in ['WARNING','ERROR'] or value_json.last_error_code == 'NO_MESSAGE' %}No error"
+    "{% else %}{{ value_json.last_error_code | replace('_', ' ') | capitalize }}{% endif %}"
+)
+
 def publish_hass_discovery_mower(device):
     publish_hass_discovery_device(
         f"gardena2mqtt_{device.serial}",
@@ -64,7 +81,7 @@ def publish_hass_discovery_mower(device):
                 "name": "Lawn Mower",
                 "unique_id": device.serial,
                 "activity_state_topic": "~",
-                "activity_value_template": "{% if value_json.activity in ['OK_CUTTING','OK_CUTTING_TIMER_OVERRIDDEN','OK_SEARCHING','OK_LEAVING','OK_CHARGING'] %}mowing{% elif value_json.activity in ['PAUSED'] %}paused{% elif value_json.activity in ['PARKED_TIMER','PARKED_PARK_SELECTED','PARKED_AUTOTIMER'] %}docked{% elif value_json.activity in ['NONE'] %}error{% else %}unknown{% endif %}",
+                "activity_value_template": MOWER_ACTIVITY_TEMPLATE,
                 "dock_command_topic": "~/control",
                 "dock_command_template": '{"command":"park_until_next_task"}',
                 "pause_command_topic": "~/control",
@@ -72,14 +89,22 @@ def publish_hass_discovery_mower(device):
                 "start_mowing_command_topic": "~/control",
                 "start_mowing_command_template": '{"command":"start_dont_override"}'
             },
+            "error": {
+                "platform": "sensor",
+                "name": "Error",
+                "unique_id": f"{device.serial}_error",
+                "icon": "mdi:alert-circle-outline",
+                "entity_category": "diagnostic",
+                "value_template": MOWER_ERROR_TEMPLATE
+            },
+            # radio link between the Gardena gateway and the mower
             "connectivity": {
                 "platform": "binary_sensor",
                 "name": "Connectivity",
                 "unique_id": f"{device.serial}_connectivity",
                 "device_class": "connectivity",
                 "entity_category": "diagnostic",
-                "state_topic": f"{mqttprefix}/connected",
-                "value_template": "{{ iif(int(value) > 1, 'ON', 'OFF') }}"
+                "value_template": "{{ {'ONLINE': 'ON', 'OFFLINE': 'OFF'}.get(value_json.rf_link_state) }}"
             },
             "battery": {
                 "platform": "sensor",
