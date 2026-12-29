@@ -8,84 +8,94 @@ import json
 from gardena_client import GardenaClient
 import paho.mqtt.client as mqtt
 
+# publish a device and all its entities in a single message
+# topicbase replaces ~ in topics, it has to be defined in each component as Home Assistant refuses it at device level
+# options are shared by all the components
+def publish_hass_discovery_device(object_id, topicbase, device, components, **options):
+    mqttclient.publish(f"{homeassistantdiscoverytopic}/device/{object_id}/config", json.dumps({
+        "device": device,
+        "origin": {
+            "name": "gardena2mqtt",
+            "sw_version": versionnumber,
+            "support_url": "https://github.com/Domochip/gardena2mqtt"
+        },
+        **options,
+        "components": {name: {"~": topicbase, **component} for name, component in components.items()}
+    }))
+
 def publish_hass_discovery_gardena2mqtt():
-    mqttclient.publish(f"{homeassistantdiscoverytopic}/binary_sensor/gardena2mqtt_Connectivity/config", json.dumps({
-        "~": mqttprefix,
-        "name": "Gardena2MQTT",
-        "unique_id": "gardena2mqtt_connectivity",
-        "state_topic": "~/connected",
-        "device_class": "connectivity",
-        "entity_category": "diagnostic",
-        "value_template": "{{ iif(int(value) > 0, 'ON', 'OFF') }}",
-        "device": {
+    publish_hass_discovery_device(
+        "gardena2mqtt",
+        mqttprefix,
+        {
             "name": "Gardena2MQTT",
             "manufacturer": "Domochip",
             "sw_version": versionnumber,
             "identifiers": ["gardena2mqtt"]
+        },
+        {
+            "connectivity": {
+                "platform": "binary_sensor",
+                "name": "Connectivity",
+                "unique_id": "gardena2mqtt_connectivity",
+                "state_topic": "~/connected",
+                "device_class": "connectivity",
+                "entity_category": "diagnostic",
+                "value_template": "{{ iif(int(value) > 0, 'ON', 'OFF') }}"
+            }
         }
-    }))
+    )
 
 def publish_hass_discovery_mower(device):
-    # Lawn Mower
-    mqttclient.publish(f"{homeassistantdiscoverytopic}/lawn_mower/gardena2mqtt_{device.serial}/config", json.dumps({
-        "~": f"{mqttprefix}/{device.name}",
-        "name": "Lawn Mower",
-        "unique_id": device.serial,
-        "activity_state_topic": "~",
-        "activity_value_template": "{% if value_json.activity in ['OK_CUTTING','OK_CUTTING_TIMER_OVERRIDDEN','OK_SEARCHING','OK_LEAVING','OK_CHARGING'] %}mowing{% elif value_json.activity in ['PAUSED'] %}paused{% elif value_json.activity in ['PARKED_TIMER','PARKED_PARK_SELECTED','PARKED_AUTOTIMER'] %}docked{% elif value_json.activity in ['NONE'] %}error{% else %}unknown{% endif %}",
-        "availability": {
+    publish_hass_discovery_device(
+        f"gardena2mqtt_{device.serial}",
+        f"{mqttprefix}/{device.name}",
+        {
+            "name": device.name,
+            "manufacturer": "Gardena",
+            "model": "GARDENA smart Mower",
+            "serial_number": str(device.serial),
+            "identifiers": [device.serial, device.id],
+            "via_device": "gardena2mqtt"
+        },
+        {
+            "lawn_mower": {
+                "platform": "lawn_mower",
+                "name": "Lawn Mower",
+                "unique_id": device.serial,
+                "activity_state_topic": "~",
+                "activity_value_template": "{% if value_json.activity in ['OK_CUTTING','OK_CUTTING_TIMER_OVERRIDDEN','OK_SEARCHING','OK_LEAVING','OK_CHARGING'] %}mowing{% elif value_json.activity in ['PAUSED'] %}paused{% elif value_json.activity in ['PARKED_TIMER','PARKED_PARK_SELECTED','PARKED_AUTOTIMER'] %}docked{% elif value_json.activity in ['NONE'] %}error{% else %}unknown{% endif %}",
+                "dock_command_topic": "~/control",
+                "dock_command_template": '{"command":"park_until_next_task"}',
+                "pause_command_topic": "~/control",
+                "pause_command_template": '{"command":"park_until_further_notice"}',
+                "start_mowing_command_topic": "~/control",
+                "start_mowing_command_template": '{"command":"start_dont_override"}'
+            },
+            "connectivity": {
+                "platform": "binary_sensor",
+                "name": "Connectivity",
+                "unique_id": f"{device.serial}_connectivity",
+                "device_class": "connectivity",
+                "entity_category": "diagnostic",
+                "state_topic": f"{mqttprefix}/connected",
+                "value_template": "{{ iif(int(value) > 1, 'ON', 'OFF') }}"
+            },
+            "battery": {
+                "platform": "sensor",
+                "name": "Battery",
+                "unique_id": f"{device.serial}_battery",
+                "device_class": "battery",
+                "unit_of_measurement": "%",
+                "value_template": "{{ value_json.battery_level }}"
+            }
+        },
+        state_topic="~",
+        availability={
             "topic": f"{mqttprefix}/connected",
             "value_template": "{{ iif(int(value) > 1, 'online', 'offline') }}"
-        },
-        "device": {
-            "name": device.name,
-            "manufacturer": "Gardena",
-            "model": "GARDENA smart Mower",
-            "identifiers": [device.serial, device.id]
-        },
-        "dock_command_topic": "~/control",
-        "dock_command_template": '{"command":"park_until_next_task"}',
-        "pause_command_topic": "~/control",
-        "pause_command_template": '{"command":"park_until_further_notice"}',
-        "start_mowing_command_topic": "~/control",
-        "start_mowing_command_template": '{"command":"start_dont_override"}'
-    }))
-    # Connectivity
-    mqttclient.publish(f"{homeassistantdiscoverytopic}/binary_sensor/gardena2mqtt_{device.serial}_Connectivity/config", json.dumps({
-        "~": mqttprefix,
-        "name": "Connectivity",
-        "unique_id": f"{device.serial}_connectivity",
-        "state_topic": "~/connected",
-        "device_class": "connectivity",
-        "entity_category": "diagnostic",
-        "value_template": "{{ iif(int(value) > 1, 'ON', 'OFF') }}",
-        "device": {
-            "name": device.name,
-            "manufacturer": "Gardena",
-            "model": "GARDENA smart Mower",
-            "identifiers": [device.serial, device.id]
         }
-    }))
-    # Battery
-    mqttclient.publish(f"{homeassistantdiscoverytopic}/sensor/gardena2mqtt_{device.serial}_Battery/config", json.dumps({
-        "~": f"{mqttprefix}/{device.name}",
-        "name": "Battery",
-        "unique_id": f"{device.serial}_battery",
-        "state_topic": "~",
-        "value_template": "{{ value_json.battery_level }}",
-        "device_class": "battery",
-        "availability": {
-            "topic": f"{mqttprefix}/connected",
-            "value_template": "{{ iif(int(value) > 1, 'online', 'offline') }}"
-        },
-        "device": {
-            "name": device.name,
-            "manufacturer": "Gardena",
-            "model": "GARDENA smart Mower",
-            "identifiers": [device.serial, device.id]
-        },
-        "unit_of_measurement": "%"
-    }))
+    )
 
 def publish_hass_discovery(device):
     match device.type:
