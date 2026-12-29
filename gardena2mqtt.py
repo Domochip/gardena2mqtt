@@ -5,7 +5,7 @@ import os
 import signal
 from threading import Thread
 import json
-from gardena.smart_system import SmartSystem
+from gardena_client import GardenaClient
 import paho.mqtt.client as mqtt
 
 def publish_hass_discovery_gardena2mqtt():
@@ -87,32 +87,37 @@ def publish_hass_discovery_mower(device):
         "unit_of_measurement": "%"
     }))
 
+def publish_hass_discovery(device):
+    match device.type:
+        case "MOWER":
+            publish_hass_discovery_mower(device)
+        case _:
+            # todo
+            pass
+
 def publish_device(device):
     infos = {"datetime":time.strftime("%Y-%m-%d %H:%M:%S")}
-    for attrName in vars(device):
-        if not attrName.startswith('_') and attrName not in ('location', 'callbacks'):
-            infos[attrName] = getattr(device, attrName)
+    infos.update(device.infos())
     mqttclient.publish(f"{mqttprefix}/{device.name}", json.dumps(infos))
 
 def publish_everything():
-    global location
-    for device in location.devices.values():
+    for device in gardenaclient.devices.values():
         if homeassistant:
-            match device.type:
-                case "MOWER":
-                    publish_hass_discovery_mower(device)
-                case _:
-                    # todo
-                    pass
+            publish_hass_discovery(device)
         publish_device(device)
 
+# subscribe to the control topic of a device, return False if it was already done
+# (subscribing again would make the broker send retained commands again)
 def subscribe_device(device):
-    if mqttclientconnected:
-        mqttclient.subscribe(f"{mqttprefix}/{device.name}/control")
+    topic = f"{mqttprefix}/{device.name}/control"
+    if topic in subscribedtopics:
+        return False
+    subscribedtopics.add(topic)
+    mqttclient.subscribe(topic)
+    return True
 
 def subscribe_everything():
-    global location
-    for device in location.devices.values():
+    for device in gardenaclient.devices.values():
         subscribe_device(device)
 
 
@@ -123,6 +128,7 @@ def on_mqtt_connect(client, userdata, flags, reason_code, properties):
     logging.info("Connected to MQTT host")
     if homeassistant:
         publish_hass_discovery_gardena2mqtt()
+    subscribedtopics.clear()
     subscribe_everything()
     if not smartsystemclientconnected:
         mqttclient.publish(f"{mqttprefix}/connected", "1", 0, True)
@@ -140,8 +146,6 @@ def on_mqtt_disconnect(client, userdata, disconnect_flags, reason_code, properti
 # callback when a message has been received on a topic that the client subscribes to.
 def on_mqtt_message(client, userdata, msg):
 
-    global location
-
     splittedTopic = msg.topic.split('/')
     splittedTopic[len(splittedTopic)-1] = 'result'
     resultTopic = '/'.join(splittedTopic)
@@ -154,11 +158,16 @@ def on_mqtt_message(client, userdata, msg):
         return
 
     # looking for the right device
-    thisDeviceName = splittedTopic[len(splittedTopic)-2]
-    for device in location.devices.values():
-        if device.name == thisDeviceName:
+    thisDevice = None
+    for device in gardenaclient.devices.values():
+        if msg.topic == f"{mqttprefix}/{device.name}/control":
             thisDevice = device
-    
+
+    if thisDevice is None:
+        logging.error(f'No device found for topic {msg.topic}')
+        mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"device not found", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
+        return
+
     # parse payload
     try:
         parsedPayload = json.loads(decodedPayload)
@@ -167,7 +176,7 @@ def on_mqtt_message(client, userdata, msg):
         mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"Incorrect JSON received", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
 
-    if 'command' not in parsedPayload:
+    if not isinstance(parsedPayload, dict) or 'command' not in parsedPayload:
         logging.error(f'command missing in payload received : {decodedPayload}')
         mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"command missing in payload received", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
@@ -177,41 +186,31 @@ def on_mqtt_message(client, userdata, msg):
         mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"Incorrect command in payload received", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
 
-    # looking for the method requested
-    try:
-        thisDeviceMethod = getattr(thisDevice, parsedPayload['command'])
-    except:
+    # looking for the command requested
+    if parsedPayload['command'] not in thisDevice.commands:
         logging.error(f'command received doesn\'t exists for this device: {decodedPayload}')
         mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"command received doesn\'t exists for this device", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
 
-    if not callable(thisDeviceMethod):
-        logging.error(f'command received doesn\'t exists for this device: {decodedPayload}')
-        mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"command received doesn\'t exists for this device", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
+    # looking for required params
+    params = {}
+    for paramName in thisDevice.commands[parsedPayload['command']][2]:
+        if paramName not in parsedPayload:
+            logging.error(f'The parameter {paramName} is missing. command can\'t be executed')
+            mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":f'The parameter {paramName} is missing. command can\'t be executed', "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
+            return
+        params[paramName] = parsedPayload[paramName]
+
+    # Gardena only accepts durations which are a positive multiple of 60
+    if 'duration' in params and (type(params['duration']) is not int or params['duration'] <= 0 or params['duration'] % 60 != 0):
+        logging.error(f'Incorrect duration in payload received : {decodedPayload}')
+        mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"duration must be a positive multiple of 60", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
 
-    params = []
-
-    # looking fore required params
-    listOfParam = list(thisDeviceMethod.__code__.co_varnames)
-    for paramName in thisDeviceMethod.__code__.co_varnames:
-        if paramName not in ('self', 'data'):
-            try:
-                params.append(parsedPayload[paramName])
-            except:
-                logging.error(f'The parameter {paramName} is missing. command can\'t be executed')
-                mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":f'The parameter {paramName} is missing. command can\'t be executed', "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
-                return
-
-    # run the command
+    # run the command in the event loop of the main thread
     try:
-        if len(params) == 0:
-            asyncio.run(thisDeviceMethod())
-        elif len(params) == 1:
-            asyncio.run(thisDeviceMethod(params[0]))
-        elif len(params) == 2:
-            asyncio.run(thisDeviceMethod(params[0], params[1]))
-    except:
+        asyncio.run_coroutine_threadsafe(gardenaclient.execute(thisDevice, parsedPayload['command'], params), eventloop).result(30)
+    except Exception:
         logging.exception(f'execution of the command failed: {decodedPayload}')
         mqttclient.publish(resultTopic, json.dumps({"result":"error", "reason":"execution of the command failed", "datetime":time.strftime("%Y-%m-%d %H:%M:%S"), "request":decodedPayload}, ensure_ascii=False))
         return
@@ -225,11 +224,16 @@ def on_ws_status_changed(status):
     if mqttclientconnected:
         mqttclient.publish(f"{mqttprefix}/connected", ("2" if smartsystemclientconnected else "1"), 0, True)
         if status:
+            # devices could have been added since last connection
+            subscribe_everything()
             publish_everything()
 
 def on_device_update(device):
     print(f"The device {device.name} has been updated !")
     if mqttclientconnected:
+        # a new subscription means that the device has been renamed
+        if subscribe_device(device) and homeassistant:
+            publish_hass_discovery(device)
         publish_device(device)
 
 def shutdown(signum=None, frame=None):
@@ -280,31 +284,19 @@ if __name__ == "__main__":
     mqttthread = Thread(target=mqttclient.loop_forever)
 
     mqttclientconnected = False
+    subscribedtopics = set()
 
 
     logging.info('===== Prepare SmartSystem Client =====')
-    logging.info(' - create')
-    smart_system = SmartSystem(client_id=gardenaclientid, client_secret=gardenaclientsecret)
+    if not gardenaclientid or not gardenaclientsecret:
+        logging.error('GARDENA_CLIENT_ID and GARDENA_CLIENT_SECRET are required')
+        exit(1)
+    gardenaclient = GardenaClient(gardenaclientid, gardenaclientsecret, on_ws_status_changed, on_device_update)
     eventloop = asyncio.new_event_loop()
 
     # register signal handlers to stop the container
     eventloop.add_signal_handler(signal.SIGINT, shutdown)
     eventloop.add_signal_handler(signal.SIGTERM, shutdown)
-
-    logging.info(' - authenticate')
-    eventloop.run_until_complete(smart_system.authenticate())
-    logging.info(' - update location list')
-    eventloop.run_until_complete(smart_system.update_locations())
-
-    location = list(smart_system.locations.values())[0]
-
-    logging.info(' - update device list')
-    eventloop.run_until_complete(smart_system.update_devices(location))
-
-    # add callbacks
-    smart_system.add_ws_status_callback(on_ws_status_changed)
-    for device in location.devices.values():
-        device.add_callback(on_device_update)
 
     smartsystemclientconnected = False
 
@@ -325,22 +317,21 @@ if __name__ == "__main__":
 
 
     logging.info('===== Connection To Gardena SmartSystem =====')
-    wstask = eventloop.create_task(smart_system.start_ws(location))
+    gardenatask = eventloop.create_task(gardenaclient.run())
 
-    # mqtt is running in a separate Thread and now main one is executing smart_system in event loop (waiting for a stop)
+    # mqtt is running in a separate Thread and now main one is executing gardenaclient in event loop (waiting for a stop)
     eventloop.run_forever()
 
-    # stop the smart system
-    eventloop.run_until_complete(smart_system.quit())
-    # # wait for the websocket task to finish
-    # eventloop.run_until_complete(wstask)
-
-    # due to a bug in the library (1.3.9 currently), we need to cancel the task and then run the event loop until it's done
-    wstask.cancel()
+    # stop the gardena client
+    gardenatask.cancel()
     try:
-        eventloop.run_until_complete(wstask)
-    except:
+        eventloop.run_until_complete(gardenatask)
+    except asyncio.CancelledError:
         pass
+    try:
+        eventloop.run_until_complete(gardenaclient.revoke_token())
+    except Exception:
+        logging.warning('Unable to revoke the Gardena token')
 
     eventloop.close()
 

@@ -127,6 +127,7 @@ ex :
  - `{"command":"stop_until_next_task", "valve_id":"id"}`: Cancel the current watering, continue with the schedule.
  - `{"command":"pause", "valve_id":"id"}`: Skip automatic operation until specified time. The currently active operation might or might not be cancelled (depends on device model).
  - `{"command":"unpause", "valve_id":"id"}`: Restore automatic operation if it was paused.
+ - `{"command":"stop_all_valves"}`: Immediately close all valves.
 
 ### Water Control (Valve)
 
@@ -150,5 +151,8 @@ docker rmi domochip/gardena2mqtt
 ```
 # Ref/Thanks
 
-Many thanks to py-smart-gardena which the library used to build this project : 
+GARDENA smart system API : 
+https://developer.husqvarnagroup.cloud/apis/gardena-smart-system-api
+
+Many thanks to py-smart-gardena, the library used by this project up to version 1.5.0 : 
 https://github.com/py-smart-gardena/py-smart-gardena
