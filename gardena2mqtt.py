@@ -148,7 +148,20 @@ def publish_hass_discovery(device):
             # todo
             pass
 
+# remove what was published and subscribed for a device before it was renamed
+def clean_renamed_device(device):
+    topic = f"{mqttprefix}/{device.name}"
+    previoustopic = devicetopics.get(device.id)
+    devicetopics[device.id] = topic
+    # the previous name could have been given to another device
+    if previoustopic in (None, *devicetopics.values()):
+        return
+    mqttclient.publish(previoustopic, None, 0, True)
+    mqttclient.unsubscribe(f"{previoustopic}/control")
+    subscribedtopics.discard(f"{previoustopic}/control")
+
 def publish_device(device):
+    clean_renamed_device(device)
     infos = {"datetime":time.strftime("%Y-%m-%d %H:%M:%S")}
     infos.update(device.infos())
     # retained so that Home Assistant gets the state of the entities it just discovered
@@ -352,6 +365,7 @@ if __name__ == "__main__":
 
     mqttclientconnected = False
     subscribedtopics = set()
+    devicetopics = {}
 
 
     logging.info('===== Prepare SmartSystem Client =====')
