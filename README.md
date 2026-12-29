@@ -74,6 +74,7 @@ services:
 * `MQTT_PASSWORD`: **Optional**, MQTT password
 * `HOMEASSISTANT`: **Optional**, enable/disable Home Assistant Discovery (enabled by default)
 * `HOMEASSISTANT_DISCOVERY_TOPIC`: **Optional**, Home Assistant discovery base topic
+* `HOMEASSISTANT_MOWING_DURATION`: **Optional**, duration in minutes of the mowing started from Home Assistant (60 by default)
 
 # Topics
 ## gardena2mqtt status
@@ -112,6 +113,15 @@ ex :
  - `{"command":"start_dont_override"}`: Automatic operation.
  - `{"command":"park_until_next_task"}`: Cancel the current operation and return to charging station.
  - `{"command":"park_until_further_notice"}`: Cancel the current operation, return to charging station, ignore schedule.
+
+In Home Assistant (2024.11 or newer), the mower provides:
+
+ - **Start mowing**: mows for `HOMEASSISTANT_MOWING_DURATION` minutes, even outside the schedule
+ - **Dock**: returns to the charging station until the next scheduled task
+ - **Resume schedule**: goes back to automatic operation
+ - **Park until further notice**: returns to the charging station and ignores the schedule
+
+There is no pause, as Gardena doesn't allow to pause a mower remotely.
 
 ### Power Socket
 

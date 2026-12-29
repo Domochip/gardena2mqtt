@@ -76,6 +76,7 @@ def publish_hass_discovery_mower(device):
             "via_device": "gardena2mqtt"
         },
         {
+            # no pause as Gardena can't pause a mower remotely
             "lawn_mower": {
                 "platform": "lawn_mower",
                 "name": "Lawn Mower",
@@ -84,10 +85,24 @@ def publish_hass_discovery_mower(device):
                 "activity_value_template": MOWER_ACTIVITY_TEMPLATE,
                 "dock_command_topic": "~/control",
                 "dock_command_template": '{"command":"park_until_next_task"}',
-                "pause_command_topic": "~/control",
-                "pause_command_template": '{"command":"park_until_further_notice"}',
                 "start_mowing_command_topic": "~/control",
-                "start_mowing_command_template": '{"command":"start_dont_override"}'
+                "start_mowing_command_template": json.dumps({"command": "start_seconds_to_override", "duration": homeassistantmowingduration * 60})
+            },
+            "resume_schedule": {
+                "platform": "button",
+                "name": "Resume schedule",
+                "unique_id": f"{device.serial}_resume_schedule",
+                "icon": "mdi:calendar-clock",
+                "command_topic": "~/control",
+                "payload_press": '{"command":"start_dont_override"}'
+            },
+            "park_until_further_notice": {
+                "platform": "button",
+                "name": "Park until further notice",
+                "unique_id": f"{device.serial}_park_until_further_notice",
+                "icon": "mdi:parking",
+                "command_topic": "~/control",
+                "payload_press": '{"command":"park_until_further_notice"}'
             },
             "error": {
                 "platform": "sensor",
@@ -307,6 +322,10 @@ if __name__ == "__main__":
     mqttpassword = os.getenv("MQTT_PASSWORD")
     homeassistant = os.getenv("HOMEASSISTANT", "1").strip().lower() not in ("", "0", "false", "no", "off")
     homeassistantdiscoverytopic = os.getenv("HOMEASSISTANT_DISCOVERY_TOPIC", "homeassistant")
+    homeassistantmowingduration = int(os.getenv("HOMEASSISTANT_MOWING_DURATION", 60))
+    if homeassistantmowingduration <= 0:
+        logging.error('HOMEASSISTANT_MOWING_DURATION must be a positive number of minutes')
+        exit(1)
 
 
     logging.info('===== Prepare MQTT Client =====')
