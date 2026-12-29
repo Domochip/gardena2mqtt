@@ -1,7 +1,7 @@
 ![GitHub Release](https://img.shields.io/github/v/release/Domochip/gardena2mqtt)
 ![Home Assistant](https://img.shields.io/badge/home_assistant-2024.11-blue.svg?logo=homeassistant)
 [![Publish Docker image](https://github.com/Domochip/gardena2mqtt/actions/workflows/docker-publish-release.yml/badge.svg)](https://github.com/Domochip/gardena2mqtt/actions/workflows/docker-publish-release.yml)
-[![Publish Docker Dev image](https://github.com/Domochip/gardena2mqtt/actions/workflows/docker-publish-dev.yml/badge.svg)](https://github.com/Domochip/gardena2mqtt/actions/workflows/workflows/docker-publish-dev.yml)
+[![Publish Docker Dev image](https://github.com/Domochip/gardena2mqtt/actions/workflows/docker-publish-dev.yml/badge.svg)](https://github.com/Domochip/gardena2mqtt/actions/workflows/docker-publish-dev.yml)
 # Prerequisites
 
 You need one or more Gardena Smart system devices : https://www.gardena.com/int/products/smart-system/smart-system  
@@ -34,7 +34,7 @@ docker run \
     -e MQTT_USER="usr" \
     -e MQTT_PASSWORD="pass" \
     -e HOMEASSISTANT="1" \
-    -e HOMEASSISTANT_DISCOVERY="homeassistant" \
+    -e HOMEASSISTANT_DISCOVERY_TOPIC="homeassistant" \
     domochip/gardena2mqtt
 ```
 For Docker-Compose, use the following yaml:
