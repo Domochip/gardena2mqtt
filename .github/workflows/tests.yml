@@ -1,0 +1,29 @@
+name: Tests
+
+on:
+  pull_request:
+  # called by the workflows which publish Docker images
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Run tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          # same version as in Dockerfile
+          python-version: '3.15'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover tests
