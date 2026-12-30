@@ -75,6 +75,7 @@ services:
 * `HOMEASSISTANT`: **Optional**, enable/disable Home Assistant Discovery (enabled by default)
 * `HOMEASSISTANT_DISCOVERY_TOPIC`: **Optional**, Home Assistant discovery base topic
 * `HOMEASSISTANT_MOWING_DURATION`: **Optional**, duration in minutes of the mowing started from Home Assistant (60 by default)
+* `HOMEASSISTANT_WATERING_DURATION`: **Optional**, duration in minutes of the watering started from Home Assistant (30 by default)
 
 # Topics
 ## gardena2mqtt status
@@ -116,15 +117,6 @@ ex :
  - `{"command":"park_until_next_task"}`: Cancel the current operation and return to charging station.
  - `{"command":"park_until_further_notice"}`: Cancel the current operation, return to charging station, ignore schedule.
 
-In Home Assistant (2024.11 or newer), the mower provides:
-
- - **Start mowing**: mows for `HOMEASSISTANT_MOWING_DURATION` minutes, even outside the schedule
- - **Dock**: returns to the charging station until the next scheduled task
- - **Resume schedule**: goes back to automatic operation
- - **Park until further notice**: returns to the charging station and ignores the schedule
-
-There is no pause, as Gardena doesn't allow to pause a mower remotely.
-
 ### Power Socket
 
  - `{"command":"start_seconds_to_override", "duration":3600}`: Manual operation (duration is seconds and must be positive multiple of 60)
@@ -147,6 +139,38 @@ There is no pause, as Gardena doesn't allow to pause a mower remotely.
  - `{"command":"stop_until_next_task"}`: Cancel the current watering, continue with the schedule.
  - `{"command":"pause"}`: Skip automatic operation until specified time. The currently active operation might or might not be cancelled (depends on device model).
  - `{"command":"unpause"}`: Restore automatic operation if it was paused.
+
+# Home Assistant
+
+Devices are automatically added to Home Assistant (2024.11 or newer) using MQTT discovery. All of them provide their connectivity, and their battery level if they have one.
+
+## Mower
+
+ - **Start mowing**: mows for `HOMEASSISTANT_MOWING_DURATION` minutes, even outside the schedule
+ - **Dock**: returns to the charging station until the next scheduled task
+ - **Resume schedule**: goes back to automatic operation
+ - **Park until further notice**: returns to the charging station and ignores the schedule
+ - **Error**: reason of the current warning or error
+
+There is no pause, as Gardena doesn't allow to pause a mower remotely.
+
+## Water Control and Smart Irrigation Control
+
+ - **Valve** (one per valve): open waters for `HOMEASSISTANT_WATERING_DURATION` minutes, close stops the watering and continues with the schedule. The maximum duration depends on the device
+ - **Error** (one per valve): reason of the current warning or error
+ - **Close all valves** (Smart Irrigation Control only)
+
+A valve of the Smart Irrigation Control which is not connected is unavailable.
+
+## Power Socket
+
+ - **Socket**: on switches on without time limit, off switches off and continues with the schedule
+ - **Error**: reason of the current warning or error
+
+## Sensors
+
+ - **Soil humidity** and **Soil temperature**
+ - **Ambient temperature** and **Light intensity**, depending on the model
 
 # Troubleshoot
 ## Logs

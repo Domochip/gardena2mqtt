@@ -14,8 +14,9 @@ HOMEASSISTANT_STATUS_TOPIC = "homeassistant/status"
 # publish a device and all its entities in a single message
 # topicbase replaces ~ in topics, it has to be defined in each component as Home Assistant refuses it at device level
 # options are shared by all the components
-def publish_hass_discovery_device(object_id, topicbase, device, components, **options):
-    mqttclient.publish(f"{homeassistantdiscoverytopic}/device/{object_id}/config", json.dumps({
+def publish_hass_discovery_device(object_id, topicbase, device, components, onlychanges=False, **options):
+    topic = f"{homeassistantdiscoverytopic}/device/{object_id}/config"
+    payload = json.dumps({
         "device": device,
         "origin": {
             "name": "gardena2mqtt",
@@ -24,7 +25,11 @@ def publish_hass_discovery_device(object_id, topicbase, device, components, **op
         },
         **options,
         "components": {name: {"~": topicbase, **component} for name, component in components.items()}
-    }))
+    })
+    if onlychanges and discoverypayloads.get(topic) == payload:
+        return
+    discoverypayloads[topic] = payload
+    mqttclient.publish(topic, payload)
 
 def publish_hass_discovery_gardena2mqtt():
     publish_hass_discovery_device(
@@ -60,93 +65,193 @@ MOWER_ACTIVITY_TEMPLATE = (
     "{% else %}none{% endif %}"
 )
 
-# last_error_code is only relevant when state is WARNING or ERROR
-MOWER_ERROR_TEMPLATE = (
-    "{% if value_json.state not in ['WARNING','ERROR'] or value_json.last_error_code == 'NO_MESSAGE' %}No error"
-    "{% else %}{{ value_json.last_error_code | replace('_', ' ') | capitalize }}{% endif %}"
-)
+# online when connected to Gardena
+def hass_availability():
+    return {
+        "topic": f"{mqttprefix}/connected",
+        "value_template": "{{ iif(int(value) > 1, 'online', 'offline') }}"
+    }
 
-def publish_hass_discovery_mower(device):
+# error sensor, the error code is only relevant when state is WARNING or ERROR
+def hass_error_component(unique_id, name, state, errorcode):
+    return {
+        "platform": "sensor",
+        "name": name,
+        "unique_id": unique_id,
+        "icon": "mdi:alert-circle-outline",
+        "entity_category": "diagnostic",
+        "value_template": (
+            f"{{% if {state} not in ['WARNING','ERROR'] or {errorcode} == 'NO_MESSAGE' %}}No error"
+            f"{{% else %}}{{{{ {errorcode} | replace('_', ' ') | capitalize }}}}{{% endif %}}"
+        )
+    }
+
+def hass_measurement_component(device, attribute, name, device_class, unit):
+    return {
+        "platform": "sensor",
+        "name": name,
+        "unique_id": f"{device.serial}_{attribute}",
+        "device_class": device_class,
+        "state_class": "measurement",
+        "unit_of_measurement": unit,
+        "value_template": f"{{{{ value_json.{attribute} if value_json.{attribute} != 'N/A' else None }}}}"
+    }
+
+# valve opened for a set time, params are added to the commands
+def hass_valve_component(unique_id, name, activity, params={}, **options):
+    return {
+        "platform": "valve",
+        "name": name,
+        "unique_id": unique_id,
+        "device_class": "water",
+        "command_topic": "~/control",
+        "payload_open": json.dumps({"command": "start_seconds_to_override", "duration": homeassistantwateringduration * 60, **params}),
+        "payload_close": json.dumps({"command": "stop_until_next_task", **params}),
+        "value_template": f"{{{{ {{'CLOSED': 'closed', 'MANUAL_WATERING': 'open', 'SCHEDULED_WATERING': 'open'}}.get({activity}) }}}}",
+        **options
+    }
+
+def hass_mower_components(device):
+    return {
+        # no pause as Gardena can't pause a mower remotely
+        "lawn_mower": {
+            "platform": "lawn_mower",
+            "name": "Lawn Mower",
+            "unique_id": device.serial,
+            "activity_state_topic": "~",
+            "activity_value_template": MOWER_ACTIVITY_TEMPLATE,
+            "dock_command_topic": "~/control",
+            "dock_command_template": '{"command":"park_until_next_task"}',
+            "start_mowing_command_topic": "~/control",
+            "start_mowing_command_template": json.dumps({"command": "start_seconds_to_override", "duration": homeassistantmowingduration * 60})
+        },
+        "resume_schedule": {
+            "platform": "button",
+            "name": "Resume schedule",
+            "unique_id": f"{device.serial}_resume_schedule",
+            "icon": "mdi:calendar-clock",
+            "command_topic": "~/control",
+            "payload_press": '{"command":"start_dont_override"}'
+        },
+        "park_until_further_notice": {
+            "platform": "button",
+            "name": "Park until further notice",
+            "unique_id": f"{device.serial}_park_until_further_notice",
+            "icon": "mdi:parking",
+            "command_topic": "~/control",
+            "payload_press": '{"command":"park_until_further_notice"}'
+        },
+        "error": hass_error_component(f"{device.serial}_error", "Error", "value_json.state", "value_json.last_error_code")
+    }
+
+def hass_power_socket_components(device):
+    return {
+        "socket": {
+            "platform": "switch",
+            "name": "Socket",
+            "unique_id": f"{device.serial}_socket",
+            "device_class": "outlet",
+            "command_topic": "~/control",
+            "payload_on": '{"command":"start_override"}',
+            "payload_off": '{"command":"stop_until_next_task"}',
+            "state_on": "ON",
+            "state_off": "OFF",
+            "value_template": "{{ {'OFF': 'OFF', 'FOREVER_ON': 'ON', 'TIME_LIMITED_ON': 'ON', 'SCHEDULED_ON': 'ON'}.get(value_json.activity) }}"
+        },
+        "error": hass_error_component(f"{device.serial}_error", "Error", "value_json.state", "value_json.last_error_code")
+    }
+
+def hass_water_control_components(device):
+    return {
+        "valve": hass_valve_component(f"{device.serial}_valve", "Valve", "value_json.valve_activity"),
+        "error": hass_error_component(f"{device.serial}_error", "Error", "value_json.valve_state", "value_json.last_error_code")
+    }
+
+def hass_smart_irrigation_control_components(device):
+    components = {
+        "stop_all_valves": {
+            "platform": "button",
+            "name": "Close all valves",
+            "unique_id": f"{device.serial}_stop_all_valves",
+            "icon": "mdi:water-off",
+            "command_topic": "~/control",
+            "payload_press": '{"command":"stop_all_valves"}'
+        },
+        "error": hass_error_component(f"{device.serial}_error", "Error", "value_json.valve_set_state", "value_json.valve_set_last_error_code")
+    }
+    for valve in device.valves.values():
+        # valve id is <device id>:<number>
+        number = valve["id"].split(":")[-1]
+        name = valve["name"] if valve["name"] != "N/A" else f"Valve {number}"
+        path = f"value_json.valves['{valve['id']}']"
+        components[f"valve_{number}"] = hass_valve_component(
+            f"{device.serial}_valve_{number}", name, f"{path}.activity", {"valve_id": valve["id"]},
+            # replaces the availability of the device: a valve which is not connected is unavailable
+            availability=[
+                hass_availability(),
+                {"topic": "~", "value_template": f"{{{{ iif({path}.state != 'UNAVAILABLE', 'online', 'offline') }}}}"}
+            ],
+            availability_mode="all"
+        )
+        components[f"error_{number}"] = hass_error_component(f"{device.serial}_error_{number}", f"{name} error", f"{path}.state", f"{path}.last_error_code")
+    return components
+
+def hass_sensor_components(device):
+    components = {
+        "soil_humidity": hass_measurement_component(device, "soil_humidity", "Soil humidity", "moisture", "%"),
+        "soil_temperature": hass_measurement_component(device, "soil_temperature", "Soil temperature", "temperature", "°C")
+    }
+    if device.type == "SENSOR":
+        components["ambient_temperature"] = hass_measurement_component(device, "ambient_temperature", "Ambient temperature", "temperature", "°C")
+        components["light_intensity"] = hass_measurement_component(device, "light_intensity", "Light intensity", "illuminance", "lx")
+    return components
+
+HASS_COMPONENTS = {
+    "MOWER": hass_mower_components,
+    "POWER_SOCKET": hass_power_socket_components,
+    "WATER_CONTROL": hass_water_control_components,
+    "SMART_IRRIGATION_CONTROL": hass_smart_irrigation_control_components,
+    "SENSOR": hass_sensor_components,
+    "SOIL_SENSOR": hass_sensor_components
+}
+
+def publish_hass_discovery(device, onlychanges=False):
+    components = HASS_COMPONENTS[device.type](device)
+    # radio link between the Gardena gateway and the device
+    components["connectivity"] = {
+        "platform": "binary_sensor",
+        "name": "Connectivity",
+        "unique_id": f"{device.serial}_connectivity",
+        "device_class": "connectivity",
+        "entity_category": "diagnostic",
+        "value_template": "{{ {'ONLINE': 'ON', 'OFFLINE': 'OFF'}.get(value_json.rf_link_state) }}"
+    }
+    # some devices don't have a battery
+    if device.battery_level != "N/A" and device.battery_state != "NO_BATTERY":
+        components["battery"] = {
+            "platform": "sensor",
+            "name": "Battery",
+            "unique_id": f"{device.serial}_battery",
+            "device_class": "battery",
+            "unit_of_measurement": "%",
+            "value_template": "{{ value_json.battery_level if value_json.battery_level != 'N/A' else None }}"
+        }
     publish_hass_discovery_device(
         f"gardena2mqtt_{device.serial}",
         f"{mqttprefix}/{device.name}",
         {
             "name": device.name,
             "manufacturer": "Gardena",
-            "model": "GARDENA smart Mower",
+            "model": device.model_type,
             "serial_number": str(device.serial),
             "identifiers": [device.serial, device.id],
             "via_device": "gardena2mqtt"
         },
-        {
-            # no pause as Gardena can't pause a mower remotely
-            "lawn_mower": {
-                "platform": "lawn_mower",
-                "name": "Lawn Mower",
-                "unique_id": device.serial,
-                "activity_state_topic": "~",
-                "activity_value_template": MOWER_ACTIVITY_TEMPLATE,
-                "dock_command_topic": "~/control",
-                "dock_command_template": '{"command":"park_until_next_task"}',
-                "start_mowing_command_topic": "~/control",
-                "start_mowing_command_template": json.dumps({"command": "start_seconds_to_override", "duration": homeassistantmowingduration * 60})
-            },
-            "resume_schedule": {
-                "platform": "button",
-                "name": "Resume schedule",
-                "unique_id": f"{device.serial}_resume_schedule",
-                "icon": "mdi:calendar-clock",
-                "command_topic": "~/control",
-                "payload_press": '{"command":"start_dont_override"}'
-            },
-            "park_until_further_notice": {
-                "platform": "button",
-                "name": "Park until further notice",
-                "unique_id": f"{device.serial}_park_until_further_notice",
-                "icon": "mdi:parking",
-                "command_topic": "~/control",
-                "payload_press": '{"command":"park_until_further_notice"}'
-            },
-            "error": {
-                "platform": "sensor",
-                "name": "Error",
-                "unique_id": f"{device.serial}_error",
-                "icon": "mdi:alert-circle-outline",
-                "entity_category": "diagnostic",
-                "value_template": MOWER_ERROR_TEMPLATE
-            },
-            # radio link between the Gardena gateway and the mower
-            "connectivity": {
-                "platform": "binary_sensor",
-                "name": "Connectivity",
-                "unique_id": f"{device.serial}_connectivity",
-                "device_class": "connectivity",
-                "entity_category": "diagnostic",
-                "value_template": "{{ {'ONLINE': 'ON', 'OFFLINE': 'OFF'}.get(value_json.rf_link_state) }}"
-            },
-            "battery": {
-                "platform": "sensor",
-                "name": "Battery",
-                "unique_id": f"{device.serial}_battery",
-                "device_class": "battery",
-                "unit_of_measurement": "%",
-                "value_template": "{{ value_json.battery_level }}"
-            }
-        },
+        components,
+        onlychanges,
         state_topic="~",
-        availability={
-            "topic": f"{mqttprefix}/connected",
-            "value_template": "{{ iif(int(value) > 1, 'online', 'offline') }}"
-        }
+        availability=hass_availability()
     )
-
-def publish_hass_discovery(device):
-    match device.type:
-        case "MOWER":
-            publish_hass_discovery_mower(device)
-        case _:
-            # todo
-            pass
 
 # remove what was published and subscribed for a device before it was renamed
 def clean_renamed_device(device):
@@ -173,15 +278,13 @@ def publish_everything():
             publish_hass_discovery(device)
         publish_device(device)
 
-# subscribe to the control topic of a device, return False if it was already done
+# subscribe to the control topic of a device if not already done
 # (subscribing again would make the broker send retained commands again)
 def subscribe_device(device):
     topic = f"{mqttprefix}/{device.name}/control"
-    if topic in subscribedtopics:
-        return False
-    subscribedtopics.add(topic)
-    mqttclient.subscribe(topic)
-    return True
+    if topic not in subscribedtopics:
+        subscribedtopics.add(topic)
+        mqttclient.subscribe(topic)
 
 def subscribe_everything():
     for device in gardenaclient.devices.values():
@@ -307,9 +410,10 @@ def on_ws_status_changed(status):
 def on_device_update(device):
     print(f"The device {device.name} has been updated !")
     if mqttclientconnected:
-        # a new subscription means that the device has been renamed
-        if subscribe_device(device) and homeassistant:
-            publish_hass_discovery(device)
+        subscribe_device(device)
+        if homeassistant:
+            # entities change when the device or one of its valves is renamed
+            publish_hass_discovery(device, onlychanges=True)
         publish_device(device)
 
 def shutdown(signum=None, frame=None):
@@ -349,8 +453,9 @@ if __name__ == "__main__":
     homeassistant = os.getenv("HOMEASSISTANT", "1").strip().lower() not in ("", "0", "false", "no", "off")
     homeassistantdiscoverytopic = os.getenv("HOMEASSISTANT_DISCOVERY_TOPIC", "homeassistant")
     homeassistantmowingduration = int(os.getenv("HOMEASSISTANT_MOWING_DURATION", 60))
-    if homeassistantmowingduration <= 0:
-        logging.error('HOMEASSISTANT_MOWING_DURATION must be a positive number of minutes')
+    homeassistantwateringduration = int(os.getenv("HOMEASSISTANT_WATERING_DURATION", 30))
+    if homeassistantmowingduration <= 0 or homeassistantwateringduration <= 0:
+        logging.error('HOMEASSISTANT_MOWING_DURATION and HOMEASSISTANT_WATERING_DURATION must be a positive number of minutes')
         exit(1)
 
 
@@ -366,6 +471,7 @@ if __name__ == "__main__":
     mqttclientconnected = False
     subscribedtopics = set()
     devicetopics = {}
+    discoverypayloads = {}
 
 
     logging.info('===== Prepare SmartSystem Client =====')
