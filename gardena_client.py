@@ -26,6 +26,8 @@ RETRY_DELAY_MAX = 1800
 RETRY_DELAY_MAX_UNREACHABLE = 60
 # A connection which lasted at least this time is considered as healthy
 HEALTHY_CONNECTION_DURATION = 1800
+# Gardena closes each websocket after 2 hours: a disconnection is only reported if the connection isn't back after this time
+DISCONNECTION_GRACE_PERIOD = 60
 
 NOT_AVAILABLE = "N/A"
 
@@ -286,6 +288,7 @@ class GardenaClient:
     """Keeps the devices of the location up to date and sends them commands.
 
     on_status(connected) and on_device_update(device) are called from the event loop.
+    on_status(True) is called on each connection, on_status(False) only when the connection is lost for a while.
     """
 
     def __init__(self, client_id, client_secret, on_status, on_device_update):
@@ -300,9 +303,18 @@ class GardenaClient:
         self._token_lock = asyncio.Lock()
         self._location_id = None
         self._api_answered = False
+        self._disconnection_timer = None
 
     async def run(self):
         """Stay connected until the task is cancelled"""
+        try:
+            await self._run()
+        finally:
+            if self._disconnection_timer is not None:
+                self._disconnection_timer.cancel()
+                self._report_disconnection()
+
+    async def _run(self):
         failures = 0
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)) as self._session:
             while True:
@@ -322,6 +334,8 @@ class GardenaClient:
 
                 if self._connection_start is not None and time.monotonic() - self._connection_start >= HEALTHY_CONNECTION_DURATION:
                     failures = 0
+                    logger.info("Connect to Gardena again")
+                    continue
                 if rate_limited:
                     delay = RETRY_DELAY_MAX
                 else:
@@ -376,13 +390,20 @@ class GardenaClient:
 
         async with websocket:
             self._connection_start = time.monotonic()
+            if self._disconnection_timer is not None:
+                self._disconnection_timer.cancel()
+                self._disconnection_timer = None
             self._on_status(True)
             try:
                 async for message in websocket:
                     if message.type == aiohttp.WSMsgType.TEXT:
                         self._handle_message(message.data)
             finally:
-                self._on_status(False)
+                self._disconnection_timer = asyncio.get_running_loop().call_later(DISCONNECTION_GRACE_PERIOD, self._report_disconnection)
+
+    def _report_disconnection(self):
+        self._disconnection_timer = None
+        self._on_status(False)
 
     async def _get_location_id(self):
         locations = (await self._request("GET", "/locations")).get("data") or []

@@ -109,10 +109,48 @@ class GardenaClientTest(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         self.fake.services += [common("socket2", "New"), {"id": "socket2", "type": "POWER_SOCKET", "attributes": {}}]
         await self.fake.websockets[-1].close()
-        await self.wait(lambda: self.status == [True, False, True])
+        await self.wait(lambda: self.status == [True, True])
         self.assertIn("socket2", self.client.devices)
         # locations and token are kept: a reconnection costs 2 requests
         self.assertEqual((self.fake.count("GET", "/v2/locations"), self.fake.tokens), (1, 1))
+
+    async def test_immediate_reconnection_after_healthy_connection(self):
+        self.patch(HEALTHY_CONNECTION_DURATION=0, RETRY_DELAY_MIN=60)
+        await self.connect()
+        await self.fake.websockets[-1].close()
+        # would time out with a delay
+        await self.wait(lambda: len(self.status) == 2)
+        self.assertEqual(self.status, [True, True])
+
+    async def test_failed_reconnection_is_delayed(self):
+        self.patch(HEALTHY_CONNECTION_DURATION=0, RETRY_DELAY_MIN=10)
+        self.fake.failures[("GET", "/v2/locations/loc")] = [None] + [502] * 3
+        real_connect = self.client._connect_and_listen
+
+        async def connect():
+            if self.fake.websockets:
+                return await real_connect()
+            closing = asyncio.create_task(self.close_when_connected())
+            await real_connect()
+            await closing
+
+        with mock.patch.object(self.client, "_connect_and_listen", connect):
+            self.assertEqual(await self.delays(3), [10, 20, 40])
+
+    async def close_when_connected(self):
+        await self.wait(lambda: self.fake.websockets)
+        await self.fake.websockets[-1].close()
+
+    async def test_long_disconnection_is_reported_once(self):
+        self.patch(DISCONNECTION_GRACE_PERIOD=0.2, RETRY_DELAY_MIN=0.1, RETRY_DELAY_MAX=0.1)
+        await self.connect()
+        self.fake.failures[("GET", "/v2/locations/loc")] = [502] * 6
+        await self.fake.websockets[-1].close()
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.status, [True])
+        await self.wait(lambda: len(self.status) == 3)
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.status, [True, False, True])
 
     async def test_recovers_from_api_errors(self):
         self.fake.failures = {("GET", "/v2/locations"): [500], ("GET", "/v2/locations/loc"): [502], ("POST", "/v2/websocket"): [403]}
